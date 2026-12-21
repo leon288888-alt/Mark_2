@@ -1,0 +1,93 @@
+name: Сборка Mark 2 APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Скачивание репозитория
+        uses: actions/checkout@v4
+
+      - name: Распаковка mark2_app.zip и подготовка проекта
+        run: |
+          mkdir -p extracted project/www
+          unzip -o mark2_app.zip -d extracted
+          rm -rf extracted/.github extracted/__MACOSX
+
+          if [ -f extracted/package.json ] && [ -f extracted/capacitor.config.json ]; then
+            cp -r extracted/* project/
+          else
+            INDEX_PATH=$(find extracted -type f -name "index.html" | head -n 1)
+            if [ -n "$INDEX_PATH" ]; then
+              SRC_DIR=$(dirname "$INDEX_PATH")
+              cp -r "$SRC_DIR"/* project/www/
+            else
+              HTML_PATH=$(find extracted -type f -name "*.html" | head -n 1)
+              SRC_DIR=$(dirname "$HTML_PATH")
+              cp -r "$SRC_DIR"/* project/www/
+              mv "project/www/$(basename "$HTML_PATH")" project/www/index.html
+            fi
+
+            cat << 'EOF' > project/package.json
+          {
+            "name": "mark-2-app",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "^6.1.0",
+              "@capacitor/core": "^6.1.0"
+            },
+            "devDependencies": {
+              "@capacitor/cli": "^6.1.0"
+            }
+          }
+          EOF
+
+            cat << 'EOF' > project/capacitor.config.json
+          {
+            "appId": "app.mark2.tracker",
+            "appName": "Mark 2",
+            "webDir": "www",
+            "bundledWebRuntime": false,
+            "android": {
+              "backgroundColor": "#111113"
+            }
+          }
+          EOF
+          fi
+
+      - name: Установка Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Установка Java 17 (JDK)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Установка зависимостей Capacitor
+        working-directory: project
+        run: |
+          npm install
+          npx cap add android
+          npx cap sync android
+
+      - name: Сборка APK (Debug)
+        working-directory: project/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Сохранение готового APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mark2-APK
+          path: project/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
