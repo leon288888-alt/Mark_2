@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
@@ -13,10 +16,32 @@ jobs:
       - name: Скачивание репозитория
         uses: actions/checkout@v4
 
-      - name: Распаковка mark2_app.zip и подготовка проекта
+      - name: Выбор самого свежего архива mark2_app*.zip
+        id: pick
+        run: |
+          ZIP_FILE=$(ls -1 mark2_app_v*.zip 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$ZIP_FILE" ] && [ -f mark2_app.zip ]; then
+            ZIP_FILE="mark2_app.zip"
+          fi
+          if [ -z "$ZIP_FILE" ]; then
+            echo "Не найден архив mark2_app*.zip"
+            exit 1
+          fi
+          VER=$(echo "$ZIP_FILE" | grep -oE 'v[0-9]+' | head -n 1 || true)
+          if [ -z "$VER" ]; then
+            VER="build-${{ github.run_number }}"
+          fi
+          TAG="${VER}-b${{ github.run_number }}"
+          echo "Выбран архив: $ZIP_FILE (версия: $VER, тег: $TAG)"
+          echo "zip_file=${ZIP_FILE}" >> "$GITHUB_OUTPUT"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=mark2-${TAG}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Распаковка и подготовка проекта
         run: |
           mkdir -p extracted project/www
-          unzip -o mark2_app.zip -d extracted
+          unzip -o "${{ steps.pick.outputs.zip_file }}" -d extracted
           rm -rf extracted/.github extracted/__MACOSX
 
           if [ -f extracted/package.json ] && [ -f extracted/capacitor.config.json ]; then
@@ -33,6 +58,9 @@ jobs:
               mv "project/www/$(basename "$HTML_PATH")" project/www/index.html
             fi
 
+            sed -i "s/const APP_VERSION = '[^']*';/const APP_VERSION = '${{ steps.pick.outputs.tag }}';/" project/www/index.html || true
+            sed -i "s/githubRepo: ''/githubRepo: '${{ github.repository }}'/" project/www/index.html || true
+
             cat << 'EOF' > project/package.json
           {
             "name": "mark-2-app",
@@ -40,7 +68,8 @@ jobs:
             "private": true,
             "dependencies": {
               "@capacitor/android": "^6.1.0",
-              "@capacitor/core": "^6.1.0"
+              "@capacitor/core": "^6.1.0",
+              "@capacitor/haptics": "^6.0.0"
             },
             "devDependencies": {
               "@capacitor/cli": "^6.1.0"
@@ -64,13 +93,13 @@ jobs:
       - name: Установка Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: "20"
 
       - name: Установка Java 17 (JDK)
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          distribution: "temurin"
+          java-version: "17"
 
       - name: Установка зависимостей Capacitor
         working-directory: project
@@ -78,16 +107,29 @@ jobs:
           npm install
           npx cap add android
           npx cap sync android
+          sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" android/app/build.gradle
+          sed -i 's/versionName "[^"]*"/versionName "${{ steps.pick.outputs.tag }}"/' android/app/build.gradle
 
       - name: Сборка APK (Debug)
         working-directory: project/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "../../${{ steps.pick.outputs.apk_name }}"
 
-      - name: Сохранение готового APK
+      - name: Сохранение готового APK (отдельный артефакт)
         uses: actions/upload-artifact@v4
         with:
-          name: Mark2-APK
-          path: project/android/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
+          name: "Mark2-APK-${{ steps.pick.outputs.tag }}"
+          path: "${{ steps.pick.outputs.apk_name }}"
+          retention-days: 90
+
+      - name: Публикация отдельного релиза на GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "${{ steps.pick.outputs.tag }}"
+          name: "Марк 2 — ${{ steps.pick.outputs.ver }} (сборка #${{ github.run_number }})"
+          body: |
+            Автоматическая сборка из `${{ steps.pick.outputs.zip_file }}`.
+            Файл: `${{ steps.pick.outputs.apk_name }}`
+          files: "${{ steps.pick.outputs.apk_name }}"
