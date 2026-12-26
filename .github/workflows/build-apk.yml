@@ -69,7 +69,8 @@ jobs:
             "dependencies": {
               "@capacitor/android": "^6.1.0",
               "@capacitor/core": "^6.1.0",
-              "@capacitor/haptics": "^6.0.0"
+              "@capacitor/haptics": "^6.0.0",
+              "@capacitor/camera": "^6.0.0"
             },
             "devDependencies": {
               "@capacitor/cli": "^6.1.0"
@@ -107,6 +108,28 @@ jobs:
           npm install
           npx cap add android
           npx cap sync android
+          if [ -f ../extracted/setup-android.sh ]; then
+            chmod +x ../extracted/setup-android.sh
+            bash ../extracted/setup-android.sh
+          else
+            python3 - << 'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          with open(p, "r", encoding="utf-8") as f:
+              content = f.read()
+          additions = []
+          for line in [
+              '    <uses-permission android:name="android.permission.CAMERA" />',
+              '    <uses-feature android:name="android.hardware.camera" android:required="false" />',
+              '    <queries><intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent></queries>',
+          ]:
+              if line.strip() not in content:
+                  additions.append(line)
+          if additions and "</manifest>" in content:
+              content = content.replace("</manifest>", "\n".join(additions) + "\n</manifest>")
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(content)
+          PY
+          fi
           sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" android/app/build.gradle
           sed -i 's/versionName "[^"]*"/versionName "${{ steps.pick.outputs.tag }}"/' android/app/build.gradle
 
